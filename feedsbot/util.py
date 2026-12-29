@@ -2,13 +2,14 @@
 
 import datetime
 import functools
+import hashlib
 import mimetypes
 import re
 import time
 from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import Optional
+from typing import Optional, Union
 
 import bs4
 import feedparser
@@ -19,6 +20,8 @@ from feedparser.exceptions import CharacterEncodingOverride
 from sqlalchemy import delete, select, update
 
 from .orm import Fchat, Feed, session_scope
+
+GUID_PREFIX = "guid:"
 
 www = requests.Session()
 www.headers.update(
@@ -97,7 +100,7 @@ def _check_feed(bot: Bot, feed: Feed) -> None:
     d = parse_feed(feed.url, etag=feed.etag, modified=feed.modified)
 
     if d.entries and feed.latest:
-        d.entries = get_new_entries(d.entries, tuple(map(int, feed.latest.split())))
+        d.entries = get_new_entries(d.entries, feed.latest)
 
     with session_scope() as session:
         stmt = select(Fchat).where(Fchat.feed_url == feed.url)
@@ -128,7 +131,7 @@ def _check_feed(bot: Bot, feed: Feed) -> None:
                 )
                 session.execute(stmt)
 
-    latest = get_latest_date(d.entries) or feed.latest
+    latest = get_latest_entry(d.entries) or feed.latest
     modified = d.get("modified") or d.get("updated")
     with session_scope() as session:
         stmt = update(Feed).where(Feed.url == feed.url)
@@ -184,8 +187,26 @@ def _parse_entry(entry) -> tuple:
     return pub_date, title, desc
 
 
-def get_new_entries(entries: list, date: tuple) -> list:
+def _get_entry_guid_hash(entry) -> Optional[str]:
+    raw_id = (
+        entry.get("id") or entry.get("guid") or entry.get("link") or entry.get("title")
+    )
+    if not raw_id:
+        return None
+    digest = hashlib.sha256(str(raw_id).encode("utf-8")).hexdigest()
+    return f"{GUID_PREFIX}{digest}"
+
+
+def get_new_entries(entries: list, latest: Union[tuple, str]) -> list:
     new_entries = []
+    if isinstance(latest, str) and latest.startswith(GUID_PREFIX):
+        for e in entries:
+            if _get_entry_guid_hash(e) == latest:
+                break
+            new_entries.append(e)
+        return new_entries
+
+    date = tuple(map(int, latest.split())) if isinstance(latest, str) else latest
     for e in entries:
         d = e.get("published_parsed") or e.get("updated_parsed")
         if d is not None and d > date:
@@ -193,7 +214,14 @@ def get_new_entries(entries: list, date: tuple) -> list:
     return new_entries
 
 
-def get_old_entries(entries: list, date: tuple) -> list:
+def get_old_entries(entries: list, latest: Union[tuple, str]) -> list:
+    if isinstance(latest, str) and latest.startswith(GUID_PREFIX):
+        for idx, e in enumerate(entries):
+            if _get_entry_guid_hash(e) == latest:
+                return entries[idx:]
+        return list(entries)
+
+    date = tuple(map(int, latest.split())) if isinstance(latest, str) else latest
     old_entries = []
     for e in entries:
         d = e.get("published_parsed") or e.get("updated_parsed")
@@ -209,6 +237,17 @@ def get_latest_date(entries: list) -> Optional[str]:
         if d:
             dates.append(d)
     return " ".join(map(str, max(dates))) if dates else None
+
+
+def get_latest_entry(entries: list) -> Optional[str]:
+    latest_date = get_latest_date(entries)
+    if latest_date:
+        return latest_date
+    for e in entries:
+        guid_hash = _get_entry_guid_hash(e)
+        if guid_hash:
+            return guid_hash
+    return None
 
 
 def parse_feed(
