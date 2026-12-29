@@ -25,7 +25,7 @@ from .orm import Fchat, Feed, init, session_scope
 from .util import (
     check_feeds,
     format_entries,
-    get_latest_date,
+    get_latest_entry,
     get_old_entries,
     normalize_url,
     parse_feed,
@@ -199,7 +199,7 @@ def _sub(max_feed_count: int, bot: Bot, accid: int, event: NewMsgEvent) -> None:
                     url=url,
                     etag=d.get("etag"),
                     modified=d.get("modified") or d.get("updated"),
-                    latest=get_latest_date(d.entries),
+                    latest=get_latest_entry(d.entries),
                 )
                 session.add(feed)
             except Exception as ex:
@@ -238,7 +238,7 @@ def _sub(max_feed_count: int, bot: Bot, accid: int, event: NewMsgEvent) -> None:
 
     if d.entries and feed.latest:
         reply.html = format_entries(
-            get_old_entries(d.entries, tuple(map(int, feed.latest.split())))[:15],
+            get_old_entries(d.entries, feed.latest)[:15],
             filter_,
         )
 
