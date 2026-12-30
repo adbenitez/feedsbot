@@ -9,6 +9,7 @@ from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Optional
+from urllib.parse import urlparse
 
 import bs4
 import feedparser
@@ -311,12 +312,17 @@ def normalize_url(url: str) -> str:
 
 
 def set_group_image(bot: Bot, url: str, accid: int, chatid: int) -> None:
-    with www.get(url) as resp:
-        if resp.status_code < 400 or resp.status_code >= 600:
-            with NamedTemporaryFile(suffix=get_img_ext(resp)) as temp_file:
-                with open(temp_file.name, "wb") as file:
-                    file.write(resp.content)
-                try:
-                    bot.rpc.set_chat_profile_image(accid, chatid, temp_file.name)
-                except JsonRpcError as ex:
-                    bot.logger.exception(ex)
+    if urlparse(url).scheme not in ("http", "https"):
+        return
+    try:
+        with www.get(url) as resp:
+            if resp.status_code < 400 or resp.status_code >= 600:
+                with NamedTemporaryFile(suffix=get_img_ext(resp)) as temp_file:
+                    with open(temp_file.name, "wb") as file:
+                        file.write(resp.content)
+                    try:
+                        bot.rpc.set_chat_profile_image(accid, chatid, temp_file.name)
+                    except JsonRpcError as ex:
+                        bot.logger.exception(ex)
+    except requests.RequestException as ex:
+        bot.logger.warning("Could not fetch group image %s: %s", url, ex)
