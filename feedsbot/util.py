@@ -9,6 +9,7 @@ from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Optional
+from urllib.parse import urlparse
 
 import bs4
 import feedparser
@@ -248,8 +249,8 @@ def parse_feed(
         )
     with www.get(url, headers=headers, stream=True) as resp:
         resp.raise_for_status()
-        text = get_response_text(resp, 1024**2 * 10)  # 10MB
-        dict_ = feedparser.parse(text)
+        content = get_response_bytes(resp, 1024**2 * 10)  # 10MB
+        dict_ = feedparser.parse(content)
     bozo_exception = dict_.get("bozo_exception", ValueError("Invalid feed"))
     if (
         dict_.get("bozo")
@@ -260,16 +261,18 @@ def parse_feed(
     return dict_
 
 
-def get_response_text(resp: requests.Response, max_size: int) -> str:
+def get_response_bytes(resp: requests.Response, max_size: int) -> bytes:
     """
-    Return the response text only if the total payload size does not exceed max_size.
-    If the size is unknown or exceeds the limit, an empty string is returned.
+    Return the raw response body only if its total size does not exceed max_size.
+    If the size is unknown or exceeds the limit, an empty bytes object is returned.
+    Raw bytes let feedparser detect the encoding from the XML declaration, BOM,
+    or meta charset instead of relying on HTTP headers or a guessed encoding.
     """
     # Try to get the size from the headers
     content_length = int(resp.headers.get("content-length", -1))
 
     if content_length > max_size:
-        return ""  # skip reading the body
+        return b""  # skip reading the body
 
     # content_length might be -1/unknown or fake so check manually
     content = bytearray()
@@ -277,14 +280,10 @@ def get_response_text(resp: requests.Response, max_size: int) -> str:
     for chunk in resp.iter_content(chunk_size=102400):  # 100KB chunks
         total += len(chunk)
         if total > max_size:
-            return ""  # limit exceeded, discard
+            return b""  # limit exceeded, discard
         content.extend(chunk)
 
-    encoding = resp.encoding or "utf-8"
-    try:
-        return content.decode(encoding, errors="replace")
-    except (LookupError, TypeError):
-        return content.decode(errors="replace")
+    return bytes(content)
 
 
 def get_img_ext(resp: requests.Response) -> str:
@@ -311,12 +310,17 @@ def normalize_url(url: str) -> str:
 
 
 def set_group_image(bot: Bot, url: str, accid: int, chatid: int) -> None:
-    with www.get(url) as resp:
-        if resp.status_code < 400 or resp.status_code >= 600:
-            with NamedTemporaryFile(suffix=get_img_ext(resp)) as temp_file:
-                with open(temp_file.name, "wb") as file:
-                    file.write(resp.content)
-                try:
-                    bot.rpc.set_chat_profile_image(accid, chatid, temp_file.name)
-                except JsonRpcError as ex:
-                    bot.logger.exception(ex)
+    if urlparse(url).scheme not in ("http", "https"):
+        return
+    try:
+        with www.get(url) as resp:
+            if resp.status_code < 400 or resp.status_code >= 600:
+                with NamedTemporaryFile(suffix=get_img_ext(resp)) as temp_file:
+                    with open(temp_file.name, "wb") as file:
+                        file.write(resp.content)
+                    try:
+                        bot.rpc.set_chat_profile_image(accid, chatid, temp_file.name)
+                    except JsonRpcError as ex:
+                        bot.logger.exception(ex)
+    except requests.RequestException as ex:
+        bot.logger.warning("Could not fetch group image %s: %s", url, ex)
